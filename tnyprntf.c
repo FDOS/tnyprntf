@@ -26,13 +26,16 @@
 /* Cambridge, MA 02139, USA.                                    */
 /****************************************************************/
 
-#ifndef __GNUC__
-#include <io.h>
-#else
+#ifdef __GNUC__
 #define far __far
 #endif
 
+#ifndef TNYPRNTF_EXTERNAL_WRITECHAR
+#ifndef __GNUC__
+#include <io.h>
+#endif
 #include <dos.h>
+#endif
 #include <stdarg.h>
 
 #include "tnyprntf.h"
@@ -40,12 +43,10 @@
 #define FALSE 0
 #define TRUE 1
 
-static char *charp = 0;
-
-static void handle_char(int);
+static void handle_char(char **charp, int);
 static void put_console(int);
 static char *ltob(long, char *, int);
-static int do_printf(const char *, register va_list);
+static int do_printf(char **charp, const char *, register va_list);
 
 static int fstrlen(char far * s)
 {
@@ -57,6 +58,9 @@ static int fstrlen(char far * s)
   return i;
 }
 
+#ifdef TNYPRNTF_EXTERNAL_WRITECHAR
+void writechar(char c);         /* supplied by the program */
+#else
 static void writechar(char c)
 {
   union REGS r;
@@ -65,6 +69,7 @@ static void writechar(char c)
   r.h.dl = c;
   intdos(&r, &r);
 }
+#endif
 
 static void put_console(int c)
 {
@@ -76,12 +81,12 @@ static void put_console(int c)
 }
 
 /* special handler to switch between sprintf and printf */
-static void handle_char(int c)
+static void handle_char(char **charp, int c)
 {
   if (charp == 0)
     put_console(c);
   else
-    *charp++ = c;
+    *(*charp)++ = c;
 }
 
 /* ltob -- convert an long integer to a string in any base (2-16) */
@@ -126,28 +131,37 @@ static char *ltob(long n, char * s, int base)
 /* printf -- short version of printf to conserve space */
 int Tprintf(const char * fmt, ...)
 {
+  int value;
   va_list arg;
 
   va_start(arg, fmt);
-  charp = 0;
-  return do_printf(fmt, arg);
+  value = do_printf(0, fmt, arg);
+  va_end(arg);
+  return value;
+}
+
+/* vprintf -- printf but takes va_list directly */
+int Tvprintf(const char * fmt, va_list arg)
+{
+  return do_printf(0, fmt, arg);
 }
 
 int Tsprintf(char * buff, const char * fmt, ...)
 {
   va_list arg;
+  char *charp = buff;
 
   va_start(arg, fmt);
-  charp = buff;
-  do_printf(fmt, arg);
-  handle_char(0);
+  do_printf(&charp, fmt, arg);
+  va_end(arg);
+  handle_char(&charp, 0);
   return charp - buff - 1;
 }
 
-static int do_printf(const char * fmt, va_list arg)
+static int do_printf(char **charp, const char * fmt, va_list arg)
 {
   int base;
-  char s[11];
+  char s[12]; /* originally 11, but pad to even # */
   char far * p;
   int c, flag, size, fill;
   int longarg;
@@ -157,7 +171,7 @@ static int do_printf(const char * fmt, va_list arg)
   {
     if (c != '%')
     {
-      handle_char(c);
+      handle_char(charp, c);
       continue;
     }
 
@@ -196,21 +210,19 @@ static int do_printf(const char * fmt, va_list arg)
         return 0;
 
       case 'c':  
-        handle_char(va_arg(arg, int));
+        handle_char(charp, va_arg(arg, int));
         continue;
 
       case '%':         /* added 2005 */
-        handle_char('%');
+        handle_char(charp, '%');
         continue;
 
       case 'p':
         {
           unsigned short w0 = va_arg(arg, unsigned int);
           unsigned short w1 = va_arg(arg, unsigned int);
-          char *tmp = charp;
           Tsprintf(s, "%04x:%04x", w1, w0);
           p = s;
-          charp = tmp;
           goto do_outputstring;
         }
 
@@ -258,20 +270,20 @@ static int do_printf(const char * fmt, va_list arg)
         if (flag == RIGHT)
         {
           for (; size > 0; size--)
-            handle_char(fill);
+            handle_char(charp, fill);
         }
         for (; *p != '\0'; p++)
-          handle_char(*p);
+          handle_char(charp, *p);
 
         for (; size > 0; size--)
-          handle_char(fill);
+          handle_char(charp, fill);
 
         continue;
 
       default:
-        handle_char('?');
+        handle_char(charp, '?');
 
-        handle_char(c);
+        handle_char(charp, c);
         break;
 
     }
